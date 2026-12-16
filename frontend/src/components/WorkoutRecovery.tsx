@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { draftKey, fetchDrafts, fetchWorkoutState, type Exercise, type AuthUser, type WorkoutDraft, sendCheckpoint } from "../services/api";
 import LocalWorkout from "./LocalWorkout";
 
-interface Props {
+interface Props { onSwitch: (next: Exercise) => void;
   exercise: Exercise; user: AuthUser; stream: MediaStream; onBack: () => void;
   onHistory: () => void; onDashboard: () => void; onSignOut: () => void;
 }

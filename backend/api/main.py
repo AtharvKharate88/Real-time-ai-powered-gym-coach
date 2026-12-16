@@ -1,6 +1,8 @@
 """FastAPI entry point, independent from the Streamlit application."""
 
 import logging
+
+import httpx
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -12,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import settings
 from .logging_config import configure_logging
 from .routes.local_workouts import router as local_workout_router
+from .routes.voice import router as voice_router
 from .routes.health import router as health_router
 from .routes.auth import router as auth_router
 from .routes.webrtc import router as webrtc_router
@@ -26,7 +29,9 @@ async def lifespan(_: FastAPI):
     settings.validate_production()
     configure_logging()
     logger.info("Starting FastAPI backend in %s environment", settings.environment)
-    yield
+    async with httpx.AsyncClient(limits=httpx.Limits(keepalive_expiry=45)) as client:
+        app.state.voice_http = client
+        yield
     logger.info("Stopping FastAPI backend")
 
 
@@ -56,6 +61,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     )
 
 
+app.include_router(voice_router)
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(workouts_router)

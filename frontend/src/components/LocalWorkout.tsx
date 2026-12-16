@@ -1,3 +1,7 @@
+import { Dialogue } from "../dialogue";
+import { apiBaseUrl } from "../services/api";
+import { Coach, intent } from "../coach";
+import { useCommands } from "../useCommands";
 import { useEffect, useRef, useState } from "react";
 import { sendCheckpoint, draftKey, ApiError, type AuthUser, type WorkoutDraft, type Progress, type Exercise } from "../services/api";
 import { createDetector } from "../vision/exercises";
@@ -51,8 +55,8 @@ function drawPose(canvas: HTMLCanvasElement, frame: HTMLCanvasElement, joints?: 
   }
 }
 
-export default function LocalWorkout({ draft, exercise, user, stream, onBack, onHistory, onDashboard, onSignOut }: {
-  draft: WorkoutDraft | null; exercise: Exercise; user: AuthUser; stream: MediaStream; onBack: () => void; onHistory: () => void;
+export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, onBack, onHistory, onDashboard, onSignOut }: {
+  onSwitch: (next: Exercise) => void; draft: WorkoutDraft | null; exercise: Exercise; user: AuthUser; stream: MediaStream; onBack: () => void; onHistory: () => void;
   onDashboard: () => void; onSignOut: () => void;
 }) {
   const initial = draft?.progress;
@@ -84,8 +88,17 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
   const [voice, setVoice] = useState(() => {
     try { return localStorage.getItem("ai_gym_voice_coaching") !== "false"; } catch { return false; }
   });
-  const lastCue = useRef({ text: "", when: 0 });
-  const cueCandidate = useRef({text: "", since: 0});
+  const [coach] = useState(() => new Coach());
+  coach.enabled = voice;
+  const [cloudSpeech,setCloudSpeech] = useState(false);
+  coach.preferCloud = cloudSpeech;
+  useEffect(() => { if (voice) window.speechSynthesis?.getVoices?.(); }, [voice]);
+  const [reply,setReply] = useState("");
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const lastFrameAt = useRef(0);
   const recoveryStored = useRef(false);
   const diagnostics = useRef(false);
@@ -126,7 +139,7 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
     started.current = null;
     setSeconds(clock());
     detector.interruptMovement();
-    window.speechSynthesis?.cancel();
+    coach.clear();
   }
   function checkpoint(finished: boolean, sync = false): Progress {
     if (pendingFinal.current) return pendingFinal.current;
@@ -167,7 +180,7 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
       setError("Camera interrupted. Return to camera setup to reconnect."); return;
     }
     if (!id.current) id.current = crypto.randomUUID();
-    setFrameReady(false); lastFrameAt.current = performance.now(); cueCandidate.current = {text: "", since: 0};
+    setFrameReady(false); lastFrameAt.current = performance.now(); coach.clear(); setReply("");
     void video.current?.play().catch(() => setError("Camera playback failed. Return to camera setup."));
     setError(""); setFeedback("Preparing tracking…");
     started.current = performance.now(); transition("running"); checkpoint(false,true);
@@ -175,7 +188,7 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
   useEffect(() => {
     const el = video.current;
     if (el) { el.srcObject = stream; void el.play().catch(() => setError("Camera playback needs a tap. Press Start workout.")); }
-    return () => { if (el) el.srcObject = null; window.speechSynthesis?.cancel(); };
+    return () => { if (el) el.srcObject = null; coach.clear(); };
   }, [stream]);
   useEffect(() => {
     if (phase !== "running") return;
@@ -200,20 +213,25 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
     if (state.current !== "running") return;
     lastFrameAt.current = performance.now();
     if (canvas.current && inferenceFrame && inferenceFrame.width) { drawPose(canvas.current, inferenceFrame, pose); setFrameReady(true); }
-    if (!pose) { detector.interruptMovement(); setFeedback("Step back until your full body is visible."); return; }
+    if (!pose) { coach.observe(null); detector.interruptMovement(); setFeedback("Step back until your full body is visible."); return; }
     const m = detector.process(pose);
     if (!m.movement_valid) detector.interruptMovement();
     const cue = (m.movement_valid ? m.form_issue : "Keep the working joints in view.").split(";")[0];
-    setFeedback(m.movement_valid ? "Tracking your movement" : "Tracking needs a clear view");
+    setFeedback(cue || "Tracking your movement");
+    coach.observe(m.movement_valid && m.form_status !== "waiting" && m.pose_confidence >= 70 ? cue : null);
+    const counted = m.reps > latestReps.current;
     setScore(m.movement_valid ? m.form_score : null);
+    if (counted) coach.completedRep();
     if (m.reps !== latestReps.current) { latestReps.current = m.reps; setReps(m.reps); checkpoint(false,m.reps % perSet === 0 && m.reps < sets*perSet); }
-    if (m.reps >= sets * perSet) { void finish(); return; }
-    if (cueCandidate.current.text !== cue) cueCandidate.current = {text: cue, since: performance.now()};
-    if (voice && cue && performance.now() - cueCandidate.current.since >= 1500 && window.speechSynthesis && !window.speechSynthesis.speaking) {
-      const now = performance.now();
-      if (now - lastCue.current.when > (cue === lastCue.current.text ? 45000 : 30000)) {
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(cue)); lastCue.current = { text: cue, when: now };
-      }
+    if (m.reps >= sets * perSet) {
+      void finish();
+      coach.say("set", "Workout complete. " + m.reps + " reps.");
+      return;
+    }
+    if (counted) {
+      const rep = m.reps % perSet;
+      if (rep) coach.say("rep", String(rep));
+      else coach.say("set", "Set " + m.reps/perSet + " complete.");
     }
   }, () => { pause(); setError("Local pose tracking could not run. Resume to retry, or finish this workout."); },
   (at,inference,media) => {
@@ -227,6 +245,88 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
   const active = phase === "running" || phase === "paused";
   const ended = ["saved", "empty", "pending"].includes(phase);
   const timeLabel = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,"0")}`;
+  const [dialogue] = useState(() => new Dialogue());
+  const [ai,setAi] = useState(false);
+  coach.interrupt = dialogue.interrupt;
+  const input = useCommands(coach, ended, async raw => {
+    dialogue.interrupt();
+    let action: ReturnType<typeof intent> | "saved" = dialogue.confirm(raw) ?? intent(raw);
+    const current = state.current;
+    if (document.hidden || !["running","ready","paused"].includes(current)) return;
+    function answer(text: string) {
+      if (ai) dialogue.remember(raw,text);
+      setReply(text);
+      coach.say("answer", text);
+    }
+    if (action !== "safety" && /\b(last workout|last session|workout history|previous workout)\b/i.test(raw)) action = "saved";
+    if (action === "unknown" && ai) {
+      const result = await dialogue.request(apiBaseUrl,exercise,raw,{
+        phase:current as "ready"|"running"|"paused", reps:latestReps.current,
+        target_sets:sets, reps_per_set:perSet, elapsed_seconds:clock(),
+        form_issue:coach.contextIssue(),
+      });
+      if (!result || !mounted.current || current !== state.current) return;
+      if ("say" in result) return answer(result.say);
+      if ("confirm" in result) {
+        dialogue.pending = {action:result.confirm,expires:performance.now()+10000};
+        return answer("Say confirm within ten seconds to " +
+          (["start","stop","resume","pause"].includes(result.confirm) ? result.confirm : "switch to "+result.confirm) + ".");
+      }
+      action = result.action;
+    }
+    if (action === "saved") {
+      const result = await dialogue.request(apiBaseUrl,exercise);
+      if (result && "say" in result && mounted.current && current === state.current) answer(result.say);
+      return;
+    }
+    switch (action) {
+      case "safety": {
+        pause();
+        const warning = "Stop exercising. Don't push through pain.";
+        setReply(warning);
+        coach.say("safety", warning);
+        return;
+      }
+      case "pause":
+        pause();
+        return answer(state.current === "paused" ? "Paused." : "You haven't started yet.");
+      case "start":
+      case "resume":
+        if (current === "running") return answer("Already running.");
+        if (![sets,perSet].every(n => Number.isInteger(n) && n >= 1 && n <= 50)) return answer("Check your targets first.");
+        start();
+        if (state.current === "running") answer("Tracking " + exercise + ".");
+        return;
+      case "stop":
+      case "end":
+        if (current === "ready") return answer("You haven't started yet.");
+        void finish();
+        return;
+      case "history":
+      case "form":
+        return answer(coach.form(action === "history"));
+      case "progress":
+        if (!perSet || !sets) return answer("Check your targets first.");
+        return answer(exercise + ". " + latestReps.current + " of " + sets*perSet + " reps. " +
+          Math.floor(latestReps.current/perSet) + " of " + sets + " sets complete. Workout " + current + ".");
+      case "unknown":
+        return setReply("Try asking about your form or rep count.");
+      default:
+        if (exercise === action) return answer("That's already your exercise.");
+        if (current === "ready") return onSwitch(action);
+        void finish().then(() => {
+          if (mounted.current && ["saved","empty"].includes(state.current)) onSwitch(action);
+        });
+    }
+  });
+  useEffect(() => {
+    if (!input.mic || ended) {
+      dialogue.pending = undefined;
+      dialogue.memory = [];
+      dialogue.interrupt();
+      setReply("");
+    }
+  }, [input.mic, ended, dialogue]);
   if (ended) return <main className="workout-page workout-finished">
     <WorkoutFlowNav user={user} step={3} onDashboard={onDashboard} onSignOut={onSignOut} />
     <section className="session-summary">
@@ -244,10 +344,22 @@ export default function LocalWorkout({ draft, exercise, user, stream, onBack, on
     <section className="workout-panel">
       <div className="session-heading"><div><span className="eyebrow">YOUR TRAINING SPACE</span><h1>{exercise}</h1></div><span className={`session-state state-${phase}`}>{phase === "running" ? "● Live session" : phase === "paused" ? "Ⅱ Paused" : "Ready when you are"}</span></div>
       <p>Choose your targets, then start when you are in position. Spoken tips are optional.</p>
+      {input.mic && <p>Listening · Ask about reps or form, say start, pause, resume, or stop. Stop and switch save and end the session.</p>}
+      {!input.available && <p>Voice commands unavailable in this browser.</p>}
+      {(input.notice || reply) && <p role="status">{input.notice || reply}</p>}
       <div className="workout-controls" aria-label="Workout targets and controls">
         <label>Sets <input type="number" min={1} max={50} value={sets} disabled={phase !== "ready"} onChange={e => setSets(Number(e.target.value))} /></label>
         <label>Reps per set <input type="number" min={1} max={50} value={perSet} disabled={phase !== "ready"} onChange={e => setPerSet(Number(e.target.value))} /></label>
-        <label><input type="checkbox" checked={voice} onChange={e => { setVoice(e.target.checked); try { localStorage.setItem("ai_gym_voice_coaching", String(e.target.checked)); } catch { /* Preference is optional. */ } if (!e.target.checked) window.speechSynthesis?.cancel(); }} /> Spoken tips</label>
+        <label><input type="checkbox" checked={voice} onChange={e => { setVoice(e.target.checked); try { localStorage.setItem("ai_gym_voice_coaching", String(e.target.checked)); } catch { /* Preference is optional. */ } if (!e.target.checked) coach.clear(); }} /> Spoken tips</label>
+        {voice && <label>Repeat tip after <select defaultValue={coach.cooldown} onChange={e => {
+          coach.cooldown = Number(e.target.value);
+        }}>{[5,7,10].map(n => <option key={n} value={n*1000}>{n}s</option>)}</select></label>}
+        <label><input type="checkbox" disabled={input.mic} checked={ai} onChange={e=>{
+          dialogue.memory = []; dialogue.pending = undefined; setAi(e.target.checked);
+        }} /> AI conversation (send questions and recent context to Groq)</label>
+        <label><input type="checkbox" disabled={input.mic} checked={input.cloud} onChange={e=>input.setCloud(e.target.checked)} /> Stream mic via Deepgram</label>
+        {input.cloud && voice && <label><input type="checkbox" checked={cloudSpeech} onChange={e=>setCloudSpeech(e.target.checked)} /> Prefer Deepgram replies over device voice</label>}
+        {input.available && <label><input type="checkbox" checked={input.mic} onChange={input.toggle} /> Voice commands (browser may send audio online)</label>}
         {phase === "ready" || phase === "paused" ? <button className="btn-primary" disabled={![sets,perSet].every(n => Number.isInteger(n) && n >= 1 && n <= 50)} onClick={start}>{phase === "paused" ? "Resume" : "Start workout"}</button> : null}
         {phase === "running" && <button className="btn-ghost" onClick={pause}>Pause</button>}
         {(active || phase === "pending") && <button className="btn-ghost" disabled={saving} onClick={() => void finish()}>{saving ? "Saving…" : phase === "pending" ? "Retry save" : "Finish workout"}</button>}

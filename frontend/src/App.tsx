@@ -43,7 +43,7 @@ export default function App() {
   if (authLoading) return <main className="auth-check" role="status">Checking your sign-in…</main>;
   if (view !== "landing" && !user) return <LandingPage user={null} authLoading={false} authNotice onWorkout={startTraining} onDashboard={startTraining} onSignOut={() => void signOut()} />;
   if (view === "workout" && preparedCamera.current) {
-    return <WorkoutRecovery exercise={exercise} user={user!} stream={preparedCamera.current}
+    return <WorkoutRecovery onSwitch={next => { setExercise(next); show("instructions"); }} exercise={exercise} user={user!} stream={preparedCamera.current}
       onBack={() => show("camera")} onDashboard={() => show("dashboard")} onHistory={showHistory} onSignOut={() => void signOut()} />;
   }
   if (view === "dashboard") return <DashboardPage user={user!} onWorkout={(selectedExercise) => { if (selectedExercise) { setExercise(selectedExercise); show("instructions"); } else show("exercise"); }} onSignOut={() => void signOut()} />;

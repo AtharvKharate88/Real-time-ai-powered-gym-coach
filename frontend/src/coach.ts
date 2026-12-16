@@ -1,0 +1,162 @@
+import type { Exercise } from "./services/api";
+
+type Cue = { kind: "rep" | "set" | "form" | "answer" | "safety", text: string, at: number };
+const priority = { rep: 1, set: 2, form: 3, answer: 4, safety: 5 };
+
+export class Coach {
+  private pending = new Map<Cue["kind"], Cue>();
+  private current?: Cue;
+  private spoken = new Map<string, number>();
+  private candidate = "";
+  private since = 0;
+  private observed = -Infinity;
+  private lastCorrection = "";
+  private repIssue = "";
+  private recentIssues: string[] = [];
+  completedRep() {
+    this.recentIssues = [...this.recentIssues,this.repIssue].slice(-2);
+    this.repIssue = "";
+  }
+  private listening = false;
+  private recentOutput = "";
+  private outputTime = -Infinity;
+
+  isEcho(raw: string) {
+    return performance.now()-this.outputTime < 8000 &&
+      normalize(raw) !== "" && normalize(raw) === this.recentOutput;
+  }
+  cooldown = 7000;
+  enabled = true;
+  preferCloud = false;
+  private responseAt?: number;
+  receivedSpeech(at = performance.now()) {
+    this.responseAt = at;
+  }
+
+  stream?: (text:string, start:()=>void, end:()=>void, fallback:()=>void)=>()=>void;
+  private stopStream?: ()=>void;
+  interrupt?: ()=>void;
+
+  private cancel() {
+    const active = this.current;
+    this.current = undefined;
+    if (this.stopStream) { this.stopStream(); this.stopStream = undefined; }
+    else if (active) window.speechSynthesis?.cancel();
+  }
+  stopConversation() {
+    this.interrupt?.();
+    this.pending.delete("answer");
+    if (this.current?.kind === "answer") this.cancel();
+  }
+  clear() {
+    this.interrupt?.();
+    this.pending.clear();
+    this.cancel();
+    this.repIssue = "";
+    this.candidate = "";
+    this.observed = -Infinity;
+  }
+  hearing(value: boolean) {
+    this.listening = value;
+    if (value) {
+      this.interrupt?.();
+      this.pending.clear();
+      this.cancel();
+    } else this.play();
+  }
+  say(kind: Cue["kind"], text: string, at = performance.now()) {
+    if (!this.enabled || (!window.speechSynthesis && !(kind === "answer" && this.stream)) || (this.listening && kind !== "safety")) return;
+    if (kind === "safety") this.pending.clear();
+    if (kind === "set") this.pending.delete("rep");
+    if (this.current && priority[kind] > priority[this.current.kind]) this.cancel();
+    this.pending.set(kind, {kind,text,at});
+    this.play();
+  }
+  private play() {
+    if (this.current || this.listening) return;
+    for (const cue of [...this.pending.values()].sort((a,b) => priority[b.kind]-priority[a.kind])) {
+      this.pending.delete(cue.kind);
+      const age = performance.now()-cue.at;
+      if (age > (cue.kind === "rep" ? 750 : cue.kind === "form" ? 1400 : 5000)) continue;
+      this.current = cue;
+      const start = () => {
+        if (this.current !== cue) return;
+        if (cue.kind === "answer" && this.responseAt !== undefined) {
+          console.debug("coach response ms", Math.round(performance.now()-this.responseAt));
+          this.responseAt = undefined;
+        }
+        this.recentOutput = normalize(cue.text);
+        this.outputTime = performance.now();
+        console.debug("coach speech start", cue.kind, Math.round(performance.now()-cue.at), "ms");
+        if (cue.kind === "form") this.spoken.set(cue.text, performance.now());
+      };
+      const end = () => {
+        if (this.current === cue) { this.stopStream = undefined; this.current = undefined; this.play(); }
+      };
+      const deviceVoice = window.speechSynthesis?.getVoices?.().find(v=>v.localService && /^en[-_]/i.test(v.lang));
+      const local = () => {
+        if (this.current !== cue) return;
+        this.stopStream = undefined;
+        if (!window.speechSynthesis) return end();
+        const speech = new SpeechSynthesisUtterance(cue.text);
+        speech.lang = deviceVoice?.lang ?? "en-US";
+        if (deviceVoice) speech.voice = deviceVoice;
+        speech.onstart = start;
+        speech.onend = speech.onerror = end;
+        window.speechSynthesis.speak(speech);
+      };
+      if (cue.kind === "answer" && this.stream && (this.preferCloud || !deviceVoice)) this.stopStream = this.stream(cue.text,start,end,local);
+      else local();
+      break;
+    }
+  }
+  observe(issue: string | null, now = performance.now()) {
+    const text = issue ?? "Step back until your working joints are visible.";
+    if (text !== this.candidate || now-this.observed > 1000) {
+      this.pending.delete("form");
+      if (this.current?.kind === "form") this.cancel();
+      this.candidate = text;
+      this.since = now;
+    }
+    this.observed = now;
+    this.play();
+    if (!text || now-this.since < 400) return;
+    if (issue) this.repIssue = this.lastCorrection = issue;
+    if (this.current?.kind !== "form" && !this.pending.has("form") &&
+        now-(this.spoken.get(text) ?? -Infinity) >= this.cooldown) {
+      this.say("form", text, now-this.since > 1000 ? now : this.since);
+      this.since = now;
+    }
+  }
+  form(history: boolean) {
+    if (history) return this.lastCorrection ? "Last correction this session. " + this.lastCorrection : "No sustained correction recorded this session.";
+    if (performance.now()-this.observed > 1000) return "I need a fresh camera view to check your form.";
+    const current = this.candidate || "I don't see a form issue in the current frame.";
+    const [first,second] = this.recentIssues;
+    if (first && first === second) return current + ". On both of your last two reps, my cue was " + first + ".";
+    return current;
+  }
+  contextIssue() {
+    return this.lastCorrection.slice(0, 160);
+  }
+}
+
+const exercises: Record<string, Exercise> = {
+  squats: "Squats", "push ups": "Push-ups", pushups: "Push-ups", lunges: "Lunges",
+  "shoulder press": "Shoulder Press", "biceps curls": "Biceps Curls (Dumbbell)", curls: "Biceps Curls (Dumbbell)"
+};
+function normalize(raw: string) {
+  return raw.toLowerCase().replace(/[^a-z0-9 ]/g," ").trim().replace(/\s+/g," ");
+}
+export function intent(raw: string) {
+  const text = normalize(raw).replace(/^(?:hey )?coach /,"").replace(/^please | please$/g,"");
+  if (/\b(pain\w*|hurts?|hurting|dizz(?:y|iness)|faint|injured|chest tightness|lightheaded|can t breathe|short of breath)\b/.test(text)) return "safety";
+  if (/^(start|resume|pause|stop|end)( (my |the )?(workout|exercise))?$/.test(text)) return text.split(" ")[0] as "start" | "resume" | "pause" | "stop" | "end";
+  const target = text.match(/^(?:switch|change)(?: exercise)? to (.+)$/)?.[1];
+  if (target && Object.hasOwnProperty.call(exercises,target)) return exercises[target];
+  if (/\b(last correction|previous|history|last tip)\b/.test(text)) return "history";
+  if (/\b(form|posture|technique)\b/.test(text)) return "form";
+  if (/\b(how many (have i|did i|are left|more|so far)|how far (am i|have i)|what s my count|how am i doing)\b/.test(text)) return "progress";
+  if (/\b(reps?|sets?|repetitions|progress|status|exercise)\b/.test(text)) return "progress";
+  return "unknown";
+}
