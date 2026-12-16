@@ -10,8 +10,8 @@ export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()
   let closed = false, ready = false, attempts = 0, timer = 0, watchdog = 0;
   const url = new URL(apiBaseUrl + "/api/voice/listen", location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  function hearing() {
-    coach.hearing(true);
+  function hearing(text = "") {
+    coach.hearInput(text);
     clearTimeout(watchdog);
     watchdog = window.setTimeout(() => coach.hearing(false), 2000);
   }
@@ -28,13 +28,12 @@ export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()
         timer = window.setTimeout(() => { attempts = 0; }, 15000);
       } else if (data.type === "final") {
         clearTimeout(watchdog);
-        coach.hearing(false);
-        if (data.text && !coach.isEcho(data.text)) {
+        if (coach.hearInput(data.text || "",true)) {
           coach.receivedSpeech(lastVoice || performance.now());
           lastVoice = 0;
           command(data.text);
         }
-      } else hearing();
+      } else hearing(data.text);
     };
     ws.onclose = () => {
       clearTimeout(timer);
@@ -140,7 +139,14 @@ function playStream(context: AudioContext, text:string, start:()=>void, end:()=>
       next += buffer.duration;
     }
   }
-  void play().catch(()=>{}).finally(()=>{
+  void play().catch(()=>{
+    // If transport breaks after playback begins, stop queued fragments and
+    // replay the complete response locally. Never restart a cancelled turn.
+    if (stopped) return;
+    stopped = true;
+    for (const source of sources) source.stop();
+    fallback();
+  }).finally(()=>{
     clearTimeout(timer);
     done = true;
     if (!stopped && !next) fallback();

@@ -107,7 +107,7 @@ async def listen(socket: WebSocket):
                             await socket.send_json({"type": "final", "text": " ".join(parts)[:500]})
                             parts.clear()
                         elif text:
-                            await socket.send_json({"type": "interim"})
+                            await socket.send_json({"type": "interim", "text": text[:500]})
 
             tasks = [asyncio.create_task(fn()) for fn in (upload, download)]
             try:

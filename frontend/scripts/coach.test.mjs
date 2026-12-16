@@ -7,7 +7,7 @@ globalThis.performance = {now: () => now};
 const played = [];
 globalThis.SpeechSynthesisUtterance = class { constructor(text) {this.text = text;} };
 globalThis.window = {speechSynthesis: {
-  speak(s) { played.push(s); s.onstart(); },
+  speak(s) { played.push(s); s.onstart?.(); },
   cancel() { played.at(-1).cancelled = true; }
 }};
 
@@ -164,4 +164,40 @@ test("steady good alignment is acknowledged without constant praise",()=>{
   assert.equal(played.length,before+1);
   assert.equal(played.at(-1).text,"Wrist aligned.");
   assert.match(c.form(false),/Back not visible/);
+});
+
+test("answer finishes all sentences despite sound, echo and queued reps",()=>{
+  const c=new Coach();
+  c.say("answer","Shoulder press. 25 of 30 reps. Two sets complete.");
+  const first=played.at(-1);
+  c.hearInput();
+  assert.equal(c.hearInput("Shoulder press",true),false);
+  assert.ok(!first.cancelled);
+  first.onend();
+  const second=played.at(-1);
+  assert.equal(second.text,"25 of 30 reps.");
+  c.say("rep","Six");
+  c.hearInput("um",true);
+  c.hearInput("twenty five of thirty");
+  assert.equal(c.hearInput("twenty five of thirty reps",true),false);
+  assert.ok(!second.cancelled);
+  second.onend();
+  const last=played.at(-1);
+  assert.equal(last.text,"Two sets complete.");
+  last.onend();
+  assert.equal(played.at(-1).text,"Six");
+});
+
+test("a real interruption cancels remaining sentences and stale callbacks",()=>{
+  const c=new Coach();
+  c.say("answer","Keep your shoulders steady. Lower slowly.");
+  const first=played.at(-1);
+  assert.equal(c.hearInput("how many"),false);
+  assert.ok(first.cancelled);
+  assert.equal(c.hearInput("How many reps?",true),true);
+  c.say("answer","Three.");
+  first.onend();
+  assert.equal(played.at(-1).text,"Three.");
+  assert.equal(c.hearInput("Pause",true),true);
+  assert.ok(played.at(-1).cancelled);
 });

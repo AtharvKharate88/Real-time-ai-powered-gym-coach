@@ -71,7 +71,7 @@ class VoiceTests(unittest.TestCase):
                 self.assertEqual(ws.receive_json()["type"],"ready")
                 ws.send_bytes(bytes(1600))
                 self.assertEqual(ws.receive_json()["type"],"speech")
-                self.assertEqual(ws.receive_json()["type"],"interim")
+                self.assertEqual(ws.receive_json(),{"type":"interim","text":"can"})
                 self.assertEqual(ws.receive_json()["type"],"interim")
                 text = ws.receive_json()["text"]
                 self.assertEqual(text,"can we take a break")

@@ -49,7 +49,7 @@ test("repeated question reuses a reply and sends bounded workout context",async(
   assert.equal(calls,1);
 });
 
-test("capture to speech, fragmented PCM playback, local barge-in and cleanup",async()=>{
+test("capture to speech, fragmented PCM playback, confirmed barge-in and cleanup",async()=>{
   const result = await build({entryPoints:[fileURLToPath(new URL("../src/cloudAudio.ts",import.meta.url))],bundle:true,format:"esm",write:false,
     define:{"import.meta.env":JSON.stringify({PROD:true,BASE_URL:"/"})}});
   const {cloudAudio} = await import("data:text/javascript;base64,"+Buffer.from(result.outputFiles[0].contents).toString("base64"));
@@ -105,7 +105,30 @@ test("capture to speech, fragmented PCM playback, local barge-in and cleanup",as
     await new Promise(resolve=>setImmediate(resolve));
     assert.ok(started);
     capture.process([[new Float32Array(1600).fill(0.1)]]);
+    assert.equal(stopped,false,"loud noise must not cut off an answer");
+    socket.receive({type:"speech"});
+    socket.receive({type:"interim",text:"use a steady pace"});
+    socket.receive({type:"final",text:"Use a steady pace."});
+    assert.equal(stopped,false,"speaker echo must not interrupt playback");
+    socket.receive({type:"interim",text:"pause"});
     assert.ok(stopped);
+    coach.hearing(false);
+    let attempts=0;
+    globalThis.fetch=async()=>({ok:true,body:{getReader:()=>({
+      read:async()=>{
+        if(attempts++) throw Error("stream disconnected");
+        return {done:false,value:new Uint8Array([1,2,3,4])};
+      }
+    })}});
+    const local=[];
+    globalThis.SpeechSynthesisUtterance=class {constructor(text){this.text=text;}};
+    globalThis.speechSynthesis={speak(s){local.push(s.text);s.onstart?.();s.onend();},cancel(){}};
+    coach.say("answer","First sentence. Last sentence.");
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(attempts,2);
+    assert.deepEqual(local,["First sentence.","Last sentence."]);
+    delete globalThis.speechSynthesis;
+    delete globalThis.SpeechSynthesisUtterance;
   } finally { cleanup(); }
   assert.ok(released);
 });

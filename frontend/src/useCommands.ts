@@ -68,15 +68,15 @@ export function useCommands(coach: Coach, ended: boolean, command: (text:string)
     function start() {
       try { recognition.start(); } catch { fail(); }
     }
-    recognition.onspeechstart = () => { if (!closed) coach.hearing(true); };
+    recognition.onspeechstart = () => { if (!closed) coach.hearInput(); };
     recognition.onspeechend = () => { if (!closed) coach.hearing(false); };
     recognition.onresult = event => {
       if (closed) return;
       retries = 0;
       for (let i=event.resultIndex; i<event.results.length; i++) {
         const result = event.results[i];
-        coach.hearing(!result.isFinal);
-        if (result.isFinal && !coach.isEcho(result[0].transcript)) latest.current(result[0].transcript);
+        const transcript = result[0].transcript;
+        if (coach.hearInput(transcript,result.isFinal)) latest.current(transcript);
       }
     };
     recognition.onerror = ({error}) => {

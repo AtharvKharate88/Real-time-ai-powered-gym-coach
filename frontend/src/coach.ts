@@ -36,11 +36,45 @@ export class Coach {
   }
   private listening = false;
   private recentOutput = "";
-  private outputTime = -Infinity;
+  private echoUntil = -Infinity;
+  private outputActive = false;
 
   isEcho(raw: string) {
-    return performance.now()-this.outputTime < 8000 &&
-      normalize(raw) !== "" && normalize(raw) === this.recentOutput;
+    if (!this.outputActive && performance.now() > this.echoUntil) return false;
+    const words = echoText(raw);
+    if (!words || !this.recentOutput) return false;
+    // A final transcript can contain just one sentence from a longer spoken reply.
+    if (words === this.recentOutput) return true;
+    if (/^(stop|pause|resume|start|end|confirm)$/.test(words)) return false;
+    const output = " " + this.recentOutput + " ";
+    if (output.includes(" " + words + " ")) return true;
+    if (intent(raw) === "safety") return false;
+    const tokens = words.split(" ");
+    if (tokens.length < 4) return false;
+    const spoken = new Set(this.recentOutput.split(" "));
+    return tokens.filter(word=>spoken.has(word)).length / tokens.length >= 0.8;
+  }
+
+  // Noise, breathing and provider speech-start events are not proof of a new
+  // turn. During playback wait for recognized words before cancelling.
+  hearInput(raw = "", final = false) {
+    const text = normalize(raw);
+    if (text && this.isEcho(text)) {
+      if (final) this.hearing(false);
+      return false;
+    }
+    // Ignore short filler sounds even when the recognizer marks them final.
+    if (this.current && /^(uh|um|ah|oh|hmm|yeah|okay|ok|the|and|you)$/.test(text)) return false;
+    if (this.current && !final && !/^(pause|stop|resume|start|end|hey coach|how|what|why|when|can you|could you|change|switch)\b/.test(text)
+        && intent(text) !== "safety") return false;
+    if (text || (!final && !this.current)) this.hearing(true);
+    if (final) this.hearing(false);
+    return final && !!text;
+  }
+
+  private finishOutput() {
+    if (this.outputActive) this.echoUntil = performance.now()+1600;
+    this.outputActive = false;
   }
   cooldown = 7000;
   private proactive = true;
@@ -111,6 +145,7 @@ export class Coach {
 
   private cancel() {
     const active = this.current;
+    this.finishOutput();
     this.current = undefined;
     if (this.stopStream) { this.stopStream(); this.stopStream = undefined; }
     else if (active) window.speechSynthesis?.cancel();
@@ -164,26 +199,32 @@ export class Coach {
           console.debug("coach response ms", Math.round(performance.now()-this.responseAt));
           this.responseAt = undefined;
         }
-        this.recentOutput = normalize(cue.text);
-        this.outputTime = performance.now();
+        this.recentOutput = echoText(cue.text);
+        this.outputActive = true;
         console.debug("coach speech start", cue.kind, Math.round(performance.now()-cue.at), "ms");
         if (cue.kind === "tip") this.lastTip = performance.now();
         if (cue.kind === "form") this.spoken.set(cue.text, performance.now());
       };
       const end = () => {
-        if (this.current === cue) { this.stopStream = undefined; this.current = undefined; this.play(); }
+        if (this.current === cue) { this.finishOutput(); this.stopStream = undefined; this.current = undefined; this.play(); }
       };
       const deviceVoice = window.speechSynthesis?.getVoices?.().find(v=>v.localService && /^en[-_]/i.test(v.lang));
       const local = () => {
         if (this.current !== cue) return;
         this.stopStream = undefined;
         if (!window.speechSynthesis) return end();
-        const speech = new SpeechSynthesisUtterance(cue.text);
-        speech.lang = deviceVoice?.lang ?? "en-US";
-        if (deviceVoice) speech.voice = deviceVoice;
-        speech.onstart = start;
-        speech.onend = speech.onerror = end;
-        window.speechSynthesis.speak(speech);
+        const sentences = cue.text.split(/(?<=[.!?])\s+/);
+        const speakNext = (index:number) => {
+          if (this.current !== cue) return;
+          const speech = new SpeechSynthesisUtterance(sentences[index]);
+          speech.lang = deviceVoice?.lang ?? "en-US";
+          if (deviceVoice) speech.voice = deviceVoice;
+          if (!index) speech.onstart = start;
+          speech.onend = () => index+1 < sentences.length ? speakNext(index+1) : end();
+          speech.onerror = end;
+          window.speechSynthesis.speak(speech);
+        };
+        speakNext(0);
       };
       if (this.stream && !deviceVoice && (cue.kind !== "rep" || !window.speechSynthesis)) this.stopStream = this.stream(cue.text,start,end,local);
       else local();
@@ -251,6 +292,15 @@ const exercises: Record<string, Exercise> = {
 };
 function normalize(raw: string) {
   return raw.toLowerCase().replace(/[^a-z0-9 ]/g," ").trim().replace(/\s+/g," ");
+}
+// Synthesizers read digits as words. Match either representation in echoes.
+const units = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split(" ");
+const tens = "zero ten twenty thirty forty fifty sixty seventy eighty ninety".split(" ");
+function echoText(raw:string) {
+  return normalize(raw).replace(/\b\d{1,2}\b/g, digits=>{
+    const n = Number(digits);
+    return n < 20 ? units[n] : tens[Math.floor(n/10)] + (n%10 ? " "+units[n%10] : "");
+  });
 }
 export function intent(raw: string) {
   const text = normalize(raw).replace(/^(?:hey )?coach /,"").replace(/^please | please$/g,"");
