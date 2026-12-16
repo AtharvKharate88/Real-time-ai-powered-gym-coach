@@ -11,6 +11,8 @@ class MovementDetector extends RepTracker {
     super(reps, good, warning, incorrect);
   }
 
+  // Keep the tracked side consistent with the rep detector.
+  armSide: 0 | 1 = 0;
   process(j: Joint[]) {
     const lunge = this.exercise === "Lunges";
     const pushup = this.exercise === "Push-ups";
@@ -25,6 +27,7 @@ class MovementDetector extends RepTracker {
     } else {
       side = this.selectStableSide(confidence(0), confidence(1));
     }
+    this.armSide = side;
     const visible = confidence(side) > 0.7;
     const shoulder = j[11+side], hip = j[23+side], knee = j[25+side], ankle = j[27+side];
     const theta = jointAngle(indices[0]+side);
@@ -82,3 +85,60 @@ class MovementDetector extends RepTracker {
   }
 }
 
+
+export const coaching: Record<Exercise,{setup:string, frame:string, good:string}> = {
+  "Shoulder Press": {
+    setup:"Keep your wrists above your elbows. Press up and lower with control.",
+    frame:"Keep your shoulder, elbow and wrist in view, even overhead.",
+    good:"Your torso looks aligned in this view."
+  },
+  "Biceps Curls (Dumbbell)": {
+    setup:"Keep your elbows by your sides and lower the weights slowly.",
+    frame:"Show your shoulder, elbow and wrist throughout the curl.",
+    good:"Your elbow is close to your side and your torso looks upright."
+  },
+  "Squats": {
+    setup:"Sit back into the squat and keep your feet planted.",
+    frame:"Step back so I can see your hip, knee and ankle from the side.",
+    good:"Your torso looks upright in this view."
+  },
+  "Push-ups": {
+    setup:"Keep a straight line from your shoulders to your ankles.",
+    frame:"Show your arms, hips and ankles from the side.",
+    good:"Your shoulders, hips and ankles look aligned."
+  },
+  "Lunges": {
+    setup:"Keep your stance steady and lower with control.",
+    frame:"Keep your hip, knee and ankle in the frame.",
+    good:"Your shoulders look centered over your hips."
+  }
+};
+
+type Detector = ReturnType<typeof createDetector>;
+export function assessPose(exercise:Exercise, detector:Detector, pose:Joint[],
+  m:ReturnType<Detector["process"]>, aspect=1) {
+  if (!m.movement_valid || m.pose_confidence < 70) return {issue:null, detail:coaching[exercise].frame};
+  const partial = m.form_status === "waiting";
+  const issue = m.form_issue.split(";")[0];
+  if (issue) return {issue, detail:issue};
+  if (exercise === "Shoulder Press" && detector instanceof MovementDetector) {
+    const elbow = pose[13+detector.armSide], wrist = pose[15+detector.armSide];
+    const rise = elbow.y-wrist.y;
+    const offset = Math.abs(wrist.x-elbow.x)*aspect;
+    // Only assess alignment with enough projected forearm length to judge it.
+    if (rise > 0.055) {
+      if (offset > rise*0.55) {
+        const cue = "Bring your wrist over your elbow as you press.";
+        return {issue:cue,detail:cue};
+      }
+      if (offset < rise*0.32) {
+        const aligned = "Your wrist is lined up over your elbow.";
+        return {issue:"",detail:aligned+(partial ? " I can’t assess your back from this view." : ""),positive:aligned};
+      }
+    }
+    if (partial) return {issue:"",detail:"I can track your arm. Include your hip and knee for a torso check."};
+  }
+  if (partial) return {issue:"",detail:"I can count the movement. Include your torso for a fuller form check."};
+  const good = coaching[exercise].good;
+  return {issue:"",detail:good,positive:good};
+}

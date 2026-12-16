@@ -72,7 +72,15 @@ async function workout(name){
    await click('Exit full screen');
  }
  await click('Start workout');
- await wait(()=>document.querySelector('.local-squat-preview canvas')?.width===640 && document.body.innerText.includes('Step back'));
+ const framing={
+   Squats:'hip, knee and ankle from the side',
+   'Push-ups':'arms, hips and ankles',
+   'Biceps Curls (Dumbbell)':'shoulder, elbow and wrist throughout the curl',
+   'Shoulder Press':'shoulder, elbow and wrist in view',
+   Lunges:'hip, knee and ankle in the frame'
+ };
+ await wait(()=>document.querySelector('.local-squat-preview canvas')?.width===640 &&
+   document.body.innerText.includes(framing[name]));
  await click('Pause');await click('Resume');await click('Finish workout');
  await wait(()=>document.body.innerText.includes('no recorded reps'));
  if(!writes.some(v=>v.finished&&v.exercise===name))throw Error('Wrong exercise on completion');

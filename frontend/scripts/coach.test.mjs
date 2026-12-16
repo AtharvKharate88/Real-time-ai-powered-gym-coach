@@ -127,3 +127,41 @@ test("Groq tips use rep context, respect cooldown and discard late replies",asyn
   await request;
   assert.equal(played.length,before);
 });
+
+test("framing warnings wait for real loss and do not repeat during the same loss",()=>{
+  const c=new Coach();
+  const before=played.length;
+  for(let i=0;i<48;i++){now+=500;c.observe(null);played.at(-1)?.onend();}
+  assert.equal(played.length,before+1);
+  now+=500;c.observe("");
+  for(let i=0;i<10;i++){now+=500;c.observe(null);}
+  assert.equal(played.length,before+1);
+  for(let i=0;i<12;i++){now+=500;c.observe("");}
+  for(let i=0;i<6;i++){now+=500;c.observe(null);}
+  assert.equal(played.length,before+2);
+});
+
+test("exercise instruction survives a rep and transient camera loss",()=>{
+  const c=new Coach();
+  c.begin("Press with control.","Show your arm.");
+  const intro=played.at(-1);
+  c.say("rep","One");
+  c.observe(null);
+  assert.equal(played.at(-1),intro);
+  assert.ok(!intro.cancelled);
+  assert.equal(intent("How do I do this exercise?"),"guide");
+  assert.equal(intent("How is my posture?"),"form");
+});
+
+test("steady good alignment is acknowledged without constant praise",()=>{
+  const c=new Coach();
+  const before=played.length;
+  for(let i=0;i<20;i++){
+    now+=400;
+    c.observe("",now,"Wrist aligned. Back not visible.","Wrist aligned.");
+    if(played.length>before) played.at(-1).onend();
+  }
+  assert.equal(played.length,before+1);
+  assert.equal(played.at(-1).text,"Wrist aligned.");
+  assert.match(c.form(false),/Back not visible/);
+});

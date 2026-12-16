@@ -1,7 +1,7 @@
 import type { Exercise } from "./services/api";
 
 type Cue = { kind: "tip" | "rep" | "set" | "form" | "answer" | "safety", text: string, at: number };
-const priority = { tip: 0, rep: 1, set: 2, form: 3, answer: 4, safety: 5 };
+const priority = { tip: 1, rep: 1, set: 2, form: 3, answer: 4, safety: 5 };
 
 export class Coach {
   private pending = new Map<Cue["kind"], Cue>();
@@ -11,6 +11,23 @@ export class Coach {
   private since = 0;
   private observed = -Infinity;
   private lastCorrection = "";
+  private detail = "";
+  private reminderSent = false;
+  private visibleSince?: number;
+  private positive = "";
+  private positiveSince = 0;
+  private nextPositive = 0;
+  private lastTip = -Infinity;
+  private setup = "";
+  private frameHint = "Step back until your working joints are visible.";
+
+  begin(setup:string, frameHint:string) {
+    this.setup = setup;
+    this.frameHint = frameHint;
+    this.reminderSent = false;
+    this.nextPositive = performance.now()+4500;
+    this.say("tip",setup);
+  }
   private repIssue = "";
   private recentIssues: string[] = [];
   completedRep() {
@@ -44,15 +61,16 @@ export class Coach {
     if (this.current?.kind === "tip") this.cancel();
   }
   async coachRep(base:string,exercise:Exercise,reps:number,sets:number,perSet:number,seconds:number) {
-    this.stopTip();
     const now = performance.now();
     const issue = this.recentIssues[this.recentIssues.length-1] || "";
     const rep = reps % perSet;
     if (!this.enabled || this.listening || now < this.nextTip || reps >= sets*perSet ||
         (!issue && rep !== 1 && rep !== 0 && rep !== Math.ceil(perSet/2))) return;
+    if (this.tipRequest) return;
     this.nextTip = now + 20000;
     const controller = this.tipRequest = new AbortController();
     const timer = setTimeout(()=>controller.abort(),1800);
+    let delivered = false;
     try {
       const response = await fetch(base+"/api/voice/turn", {
         method:"POST",credentials:"include",signal:controller.signal,
@@ -68,11 +86,18 @@ export class Coach {
       if (controller.signal.aborted || this.listening || !this.enabled ||
           !["explain","encourage"].includes(tool.name) || typeof tool.reply !== "string") return;
       const tip = tool.reply.trim();
-      if (tip && tip.length <= 160 && !/\d/.test(tip)) this.say("tip",tip,now);
+      if (tip && tip.length <= 160 && !/\d/.test(tip)) {
+        delivered = true;
+        this.say("tip",tip,now);
+      }
     } catch { /* Local counts and corrections continue if Groq is unavailable. */ }
     finally {
       clearTimeout(timer);
-      if (this.tipRequest === controller) this.tipRequest = undefined;
+      if (this.tipRequest === controller) {
+        this.tipRequest = undefined;
+        if (!delivered && this.setup && !this.candidate && performance.now()-this.lastTip > 12000)
+          this.say("tip",this.setup);
+      }
     }
   }
   private responseAt?: number;
@@ -103,6 +128,9 @@ export class Coach {
     this.repIssue = "";
     this.candidate = "";
     this.observed = -Infinity;
+    this.visibleSince = undefined;
+    this.positive = "";
+    this.detail = "";
   }
   hearing(value: boolean) {
     this.listening = value;
@@ -139,6 +167,7 @@ export class Coach {
         this.recentOutput = normalize(cue.text);
         this.outputTime = performance.now();
         console.debug("coach speech start", cue.kind, Math.round(performance.now()-cue.at), "ms");
+        if (cue.kind === "tip") this.lastTip = performance.now();
         if (cue.kind === "form") this.spoken.set(cue.text, performance.now());
       };
       const end = () => {
@@ -161,10 +190,11 @@ export class Coach {
       break;
     }
   }
-  observe(issue: string | null, now = performance.now()) {
-    const text = issue ?? "Step back until your working joints are visible.";
-    if (text !== this.candidate || now-this.observed > 1000) {
-      if (text) this.stopTip();
+  observe(issue: string | null, now = performance.now(), detail = "", positive = "") {
+    const text = issue ?? this.frameHint;
+    const gap = now-this.observed > 1000;
+    this.detail = detail;
+    if (text !== this.candidate || gap) {
       this.pending.delete("form");
       if (this.current?.kind === "form") this.cancel();
       this.candidate = text;
@@ -172,9 +202,31 @@ export class Coach {
     }
     this.observed = now;
     this.play();
-    if (!text || now-this.since < 400) return;
-    if (issue) this.repIssue = this.lastCorrection = issue;
-    if (this.current?.kind !== "form" && !this.pending.has("form") &&
+    if (positive !== this.positive || gap) {
+      this.positive = positive;
+      this.positiveSince = now;
+    }
+    if (issue === null) {
+      this.visibleSince = undefined;
+      if (!this.reminderSent && now-this.since >= 2500 && this.enabled && !this.listening) {
+        this.reminderSent = true;
+        this.say("form",text,now);
+      }
+      return;
+    }
+    if (gap || this.visibleSince === undefined) this.visibleSince = now;
+    if (now-this.visibleSince >= 5000) this.reminderSent = false;
+    if (!text) {
+      if (positive && now-this.positiveSince >= 1200 && now >= this.nextPositive &&
+          now-this.lastTip >= 4500 && !this.current && !this.listening && this.enabled) {
+        this.say("tip",positive,now);
+        this.nextPositive = now+25000;
+      }
+      return;
+    }
+    if (now-this.since < 400) return;
+    this.repIssue = this.lastCorrection = issue;
+    if (this.enabled && !this.listening && this.current?.kind !== "form" && !this.pending.has("form") &&
         now-(this.spoken.get(text) ?? -Infinity) >= this.cooldown) {
       this.say("form", text, now-this.since > 1000 ? now : this.since);
       this.since = now;
@@ -183,7 +235,7 @@ export class Coach {
   form(history: boolean) {
     if (history) return this.lastCorrection ? "Last correction this session. " + this.lastCorrection : "No sustained correction recorded this session.";
     if (performance.now()-this.observed > 1000) return "I need a fresh camera view to check your form.";
-    const current = this.candidate || "I don't see a form issue in the current frame.";
+    const current = this.detail || this.candidate || "I don't see a form issue in the current frame.";
     const [first,second] = this.recentIssues;
     if (first && first === second) return current + ". On both of your last two reps, my cue was " + first + ".";
     return current;
@@ -207,6 +259,7 @@ export function intent(raw: string) {
   const target = text.match(/^(?:switch|change)(?: exercise)? to (.+)$/)?.[1];
   if (target && Object.hasOwnProperty.call(exercises,target)) return exercises[target];
   if (/\b(last correction|previous|history|last tip)\b/.test(text)) return "history";
+  if (/\b(how (do|should|can) i (do|perform)|give me (some )?(advice|a tip|instructions)|coach me|exercise tips)\b/.test(text)) return "guide";
   if (/\b(form|posture|technique)\b/.test(text)) return "form";
   if (/\b(how many (have i|did i|are left|more|so far)|how far (am i|have i)|what s my count|how am i doing)\b/.test(text)) return "progress";
   if (/\b(reps?|sets?|repetitions|progress|status|exercise)\b/.test(text)) return "progress";

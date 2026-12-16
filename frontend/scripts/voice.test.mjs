@@ -109,3 +109,28 @@ test("capture to speech, fragmented PCM playback, local barge-in and cleanup",as
   } finally { cleanup(); }
   assert.ok(released);
 });
+
+test("shoulder press coaching assesses the visible arm without inventing back alignment",async()=>{
+  const bundle=await build({entryPoints:[fileURLToPath(new URL("../src/vision/exercises.ts",import.meta.url))],
+    bundle:true,format:"esm",write:false});
+  const {createDetector,assessPose,coaching}=await import("data:text/javascript;base64,"+Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+  for(const side of [0,1]){
+    const name="Shoulder Press", detector=createDetector(name);
+    const pose=Array.from({length:33},()=>({x:0,y:0,visibility:0}));
+    const set=(i,x,y)=>{pose[i+side]={x,y,visibility:.96};};
+    set(11,.4,.5);set(13,.6,.5);set(15,.6,.3);
+    const read=()=>assessPose(name,detector,pose,detector.process(pose),4/3);
+    const aligned=read();
+    assert.match(aligned.positive,/wrist is lined up/);
+    assert.match(aligned.detail,/can’t assess your back/);
+    set(15,.75,.3);
+    assert.match(read().issue,/wrist over your elbow/);
+    set(23,.4,.7);set(25,.4,.9);set(15,.6,.3);
+    assert.doesNotMatch(read().detail,/can’t assess/);
+    set(25,.65,.7);
+    assert.match(read().issue,/back/);
+    pose[15+side].visibility=.15;
+    assert.equal(read().issue,null);
+  }
+  assert.equal(new Set(Object.values(coaching).map(c=>c.setup)).size,5);
+});

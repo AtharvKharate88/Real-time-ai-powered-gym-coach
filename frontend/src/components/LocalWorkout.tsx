@@ -4,7 +4,7 @@ import { Coach, intent } from "../coach";
 import { useCommands } from "../useCommands";
 import { useEffect, useRef, useState } from "react";
 import { sendCheckpoint, draftKey, ApiError, type AuthUser, type WorkoutDraft, type Progress, type Exercise } from "../services/api";
-import { createDetector } from "../vision/exercises";
+import { assessPose, coaching, createDetector } from "../vision/exercises";
 import { summarize, type Sample } from "../vision/benchmark";
 import { type Joint } from "../vision/squat";
 import { usePoseCamera } from "../vision/usePoseCamera";
@@ -89,7 +89,10 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     try { return localStorage.getItem("ai_gym_voice_coaching") !== "false"; } catch { return false; }
   });
   const [coach] = useState(() => new Coach());
-  useEffect(() => { coach.enabled = voice; }, [coach,voice]);
+  useEffect(() => {
+    coach.enabled = voice;
+    if (voice && state.current === "running") coach.begin(coaching[exercise].setup,coaching[exercise].frame);
+  }, [coach,voice,exercise]);
   useEffect(() => { if (voice) window.speechSynthesis?.getVoices?.(); }, [voice]);
   const [reply,setReply] = useState("");
   const mounted = useRef(false);
@@ -181,6 +184,7 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     setFrameReady(false); lastFrameAt.current = performance.now(); coach.clear(); setReply("");
     void video.current?.play().catch(() => setError("Camera playback failed. Return to camera setup."));
     setError(""); setFeedback("Preparing tracking…");
+    if (state.current === "ready") coach.begin(coaching[exercise].setup,coaching[exercise].frame);
     started.current = performance.now(); transition("running"); checkpoint(false,true);
   }
   useEffect(() => {
@@ -211,14 +215,15 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     if (state.current !== "running") return;
     lastFrameAt.current = performance.now();
     if (canvas.current && inferenceFrame && inferenceFrame.width) { drawPose(canvas.current, inferenceFrame, pose); setFrameReady(true); }
-    if (!pose) { coach.observe(null); detector.interruptMovement(); setFeedback("Step back until your full body is visible."); return; }
+    if (!pose) { coach.observe(null); detector.interruptMovement(); setScore(null); setFeedback(coaching[exercise].frame); return; }
     const m = detector.process(pose);
     if (!m.movement_valid) detector.interruptMovement();
-    const cue = (m.movement_valid ? m.form_issue : "Keep the working joints in view.").split(";")[0];
-    setFeedback(cue || "Tracking your movement");
-    coach.observe(m.movement_valid && m.form_status !== "waiting" && m.pose_confidence >= 70 ? cue : null);
+    const assessment = assessPose(exercise,detector,pose,m,
+      inferenceFrame?.height ? inferenceFrame.width/inferenceFrame.height : 1);
+    setFeedback(assessment.detail);
+    coach.observe(assessment.issue,performance.now(),assessment.detail,assessment.positive);
     const counted = m.reps > latestReps.current;
-    setScore(m.movement_valid ? m.form_score : null);
+    setScore(m.movement_valid && m.form_status !== "waiting" && !(assessment.issue && !m.form_issue) ? m.form_score : null);
     if (counted) coach.completedRep();
     if (m.reps !== latestReps.current) { latestReps.current = m.reps; setReps(m.reps); checkpoint(false,m.reps % perSet === 0 && m.reps < sets*perSet); }
     if (m.reps >= sets * perSet) {
@@ -293,13 +298,18 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
         if (current === "running") return answer("Already running.");
         if (![sets,perSet].every(n => Number.isInteger(n) && n >= 1 && n <= 50)) return answer("Check your targets first.");
         start();
-        if (state.current === "running") answer("Tracking " + exercise + ".");
+        if (state.current === "running") {
+          if (current === "ready" && coach.enabled) setReply(coaching[exercise].setup);
+          else answer("Tracking " + exercise + ".");
+        }
         return;
       case "stop":
       case "end":
         if (current === "ready") return answer("You haven't started yet.");
         void finish();
         return;
+      case "guide":
+        return answer(coaching[exercise].setup);
       case "history":
       case "form":
         return answer(coach.form(action === "history"));
@@ -336,7 +346,7 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
       Mic <small>{input.mic ? input.ready ? "On" : "…" : "Off"}</small>
     </button>
   </div>;
-  const message = (input.mic && reply) || input.notice || (input.mic && input.ready ? "Listening · Ask about reps or form. Stop and switch save the session." : "");
+  const message = (input.mic && reply) || input.notice || (input.mic && input.ready ? "Listening · Ask “How’s my form?” or say “Pause”. Stop and switch end the session." : "");
   if (ended) return <main className="workout-page workout-finished">
     <WorkoutFlowNav user={user} step={3} onDashboard={onDashboard} onSignOut={onSignOut} />
     <section className="session-summary">
