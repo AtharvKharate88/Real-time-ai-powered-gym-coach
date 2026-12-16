@@ -126,6 +126,8 @@ export default function WorkoutPage({ user, onBack, onDashboard, onHistory, onSi
 
   useEffect(() => {
     if (!voiceEnabled) {
+      voiceAudio.current?.pause();
+      voiceAudio.current = null;
       setVoiceStatus("off");
       return;
     }
@@ -134,10 +136,11 @@ export default function WorkoutPage({ user, onBack, onDashboard, onHistory, onSi
       return;
     }
     setVoiceStatus("waiting");
+    let active = true;
     const intervalId = window.setInterval(() => {
       getVoice(sessionId)
         .then((voice) => {
-          if (!voice) return;
+          if (!active || !voice) return;
           if (!voice.available) {
             setVoiceStatus("unavailable");
             return;
@@ -151,17 +154,19 @@ export default function WorkoutPage({ user, onBack, onDashboard, onHistory, onSi
             voiceAudio.current?.pause();
             const audio = new Audio(`data:audio/mp3;base64,${voice.audio_base64}`);
             voiceAudio.current = audio;
-            audio.onended = () => setVoiceStatus("ready");
+            audio.onended = () => {
+              if (voiceAudio.current === audio) setVoiceStatus("ready");
+            };
             audio.play()
-              .then(() => setVoiceStatus("speaking"))
-              .catch(() => setVoiceStatus("error"));
+              .then(() => { if (voiceAudio.current === audio) setVoiceStatus("speaking"); })
+              .catch(() => { if (voiceAudio.current === audio) setVoiceStatus("error"); });
           } else if (voice.text) {
             setVoiceStatus("ready");
           }
         })
-        .catch(() => setVoiceStatus("unavailable"));
+        .catch(() => { if (active) setVoiceStatus("unavailable"); });
     }, 1000);
-    return () => window.clearInterval(intervalId);
+    return () => { active = false; window.clearInterval(intervalId); };
   }, [sessionId, status, voiceEnabled]);
 
   useEffect(
