@@ -89,9 +89,7 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     try { return localStorage.getItem("ai_gym_voice_coaching") !== "false"; } catch { return false; }
   });
   const [coach] = useState(() => new Coach());
-  coach.enabled = voice;
-  const [cloudSpeech,setCloudSpeech] = useState(false);
-  coach.preferCloud = cloudSpeech;
+  useEffect(() => { coach.enabled = voice; }, [coach,voice]);
   useEffect(() => { if (voice) window.speechSynthesis?.getVoices?.(); }, [voice]);
   const [reply,setReply] = useState("");
   const mounted = useRef(false);
@@ -229,6 +227,7 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
       return;
     }
     if (counted) {
+      void coach.coachRep(apiBaseUrl,exercise,m.reps,sets,perSet,clock());
       const rep = m.reps % perSet;
       if (rep) coach.say("rep", String(rep));
       else coach.say("set", "Set " + m.reps/perSet + " complete.");
@@ -246,7 +245,6 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
   const ended = ["saved", "empty", "pending"].includes(phase);
   const timeLabel = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2,"0")}`;
   const [dialogue] = useState(() => new Dialogue());
-  const [ai,setAi] = useState(false);
   coach.interrupt = dialogue.interrupt;
   const input = useCommands(coach, ended, async raw => {
     dialogue.interrupt();
@@ -254,12 +252,12 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     const current = state.current;
     if (document.hidden || !["running","ready","paused"].includes(current)) return;
     function answer(text: string) {
-      if (ai) dialogue.remember(raw,text);
+      dialogue.remember(raw,text);
       setReply(text);
       coach.say("answer", text);
     }
     if (action !== "safety" && /\b(last workout|last session|workout history|previous workout)\b/i.test(raw)) action = "saved";
-    if (action === "unknown" && ai) {
+    if (action === "unknown") {
       const result = await dialogue.request(apiBaseUrl,exercise,raw,{
         phase:current as "ready"|"running"|"paused", reps:latestReps.current,
         target_sets:sets, reps_per_set:perSet, elapsed_seconds:clock(),
@@ -309,8 +307,6 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
         if (!perSet || !sets) return answer("Check your targets first.");
         return answer(exercise + ". " + latestReps.current + " of " + sets*perSet + " reps. " +
           Math.floor(latestReps.current/perSet) + " of " + sets + " sets complete. Workout " + current + ".");
-      case "unknown":
-        return setReply("Try asking about your form or rep count.");
       default:
         if (exercise === action) return answer("That's already your exercise.");
         if (current === "ready") return onSwitch(action);
@@ -327,6 +323,20 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
       setReply("");
     }
   }, [input.mic, ended, dialogue]);
+  const voiceControls = <div className="coach-switches" role="group" aria-label="Voice controls">
+    <button type="button" aria-pressed={voice} aria-label="AI Coach" onClick={()=>{
+      setVoice(!voice);
+      try { localStorage.setItem("ai_gym_voice_coaching",String(!voice)); } catch { /* Optional preference */ }
+    }}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg>
+      AI Coach <small>{voice ? "On" : "Off"}</small>
+    </button>
+    <button type="button" aria-pressed={input.mic} aria-label="Mic" onClick={input.toggle}>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/>{!input.mic && <path d="M3 3l18 18"/>}</svg>
+      Mic <small>{input.mic ? input.ready ? "On" : "…" : "Off"}</small>
+    </button>
+  </div>;
+  const message = (input.mic && reply) || input.notice || (input.mic && input.ready ? "Listening · Ask about reps or form. Stop and switch save the session." : "");
   if (ended) return <main className="workout-page workout-finished">
     <WorkoutFlowNav user={user} step={3} onDashboard={onDashboard} onSignOut={onSignOut} />
     <section className="session-summary">
@@ -343,23 +353,12 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
     <WorkoutFlowNav user={user} step={3} onDashboard={() => leave(onDashboard)} onSignOut={() => leave(onSignOut)} />
     <section className="workout-panel">
       <div className="session-heading"><div><span className="eyebrow">YOUR TRAINING SPACE</span><h1>{exercise}</h1></div><span className={`session-state state-${phase}`}>{phase === "running" ? "● Live session" : phase === "paused" ? "Ⅱ Paused" : "Ready when you are"}</span></div>
-      <p>Choose your targets, then start when you are in position. Spoken tips are optional.</p>
-      {input.mic && <p>Listening · Ask about reps or form, say start, pause, resume, or stop. Stop and switch save and end the session.</p>}
-      {!input.available && <p>Voice commands unavailable in this browser.</p>}
-      {(input.notice || reply) && <p role="status">{input.notice || reply}</p>}
+      <p>AI Coach gives spoken cues. Mic enables questions and commands. Mic audio uses Deepgram or browser recognition. Groq receives workout context, never camera frames.</p>
+      {!cameraFullscreen && message && <p role="status">{message}</p>}
       <div className="workout-controls" aria-label="Workout targets and controls">
         <label>Sets <input type="number" min={1} max={50} value={sets} disabled={phase !== "ready"} onChange={e => setSets(Number(e.target.value))} /></label>
         <label>Reps per set <input type="number" min={1} max={50} value={perSet} disabled={phase !== "ready"} onChange={e => setPerSet(Number(e.target.value))} /></label>
-        <label><input type="checkbox" checked={voice} onChange={e => { setVoice(e.target.checked); try { localStorage.setItem("ai_gym_voice_coaching", String(e.target.checked)); } catch { /* Preference is optional. */ } if (!e.target.checked) coach.clear(); }} /> Spoken tips</label>
-        {voice && <label>Repeat tip after <select defaultValue={coach.cooldown} onChange={e => {
-          coach.cooldown = Number(e.target.value);
-        }}>{[5,7,10].map(n => <option key={n} value={n*1000}>{n}s</option>)}</select></label>}
-        <label><input type="checkbox" disabled={input.mic} checked={ai} onChange={e=>{
-          dialogue.memory = []; dialogue.pending = undefined; setAi(e.target.checked);
-        }} /> AI conversation (send questions and recent context to Groq)</label>
-        <label><input type="checkbox" disabled={input.mic} checked={input.cloud} onChange={e=>input.setCloud(e.target.checked)} /> Stream mic via Deepgram</label>
-        {input.cloud && voice && <label><input type="checkbox" checked={cloudSpeech} onChange={e=>setCloudSpeech(e.target.checked)} /> Prefer Deepgram replies over device voice</label>}
-        {input.available && <label><input type="checkbox" checked={input.mic} onChange={input.toggle} /> Voice commands (browser may send audio online)</label>}
+        {!cameraFullscreen && voiceControls}
         {phase === "ready" || phase === "paused" ? <button className="btn-primary" disabled={![sets,perSet].every(n => Number.isInteger(n) && n >= 1 && n <= 50)} onClick={start}>{phase === "paused" ? "Resume" : "Start workout"}</button> : null}
         {phase === "running" && <button className="btn-ghost" onClick={pause}>Pause</button>}
         {(active || phase === "pending") && <button className="btn-ghost" disabled={saving} onClick={() => void finish()}>{saving ? "Saving…" : phase === "pending" ? "Retry save" : "Finish workout"}</button>}
@@ -370,6 +369,9 @@ export default function LocalWorkout({ onSwitch, draft, exercise, user, stream, 
           <video ref={video} autoPlay muted playsInline aria-label="Live workout camera" />
           <canvas hidden={phase !== "running" || !frameReady} ref={canvas} aria-hidden="true" />
           {phase === "running" && !frameReady && <div className="tracking-loading" role="status">Preparing tracking… Your camera stays live.</div>}
+          {cameraFullscreen && <div className="fullscreen-coach">{voiceControls}
+            {message && <span role="status">{message}</span>}
+          </div>}
           {cameraFullscreen && <div className="fullscreen-workout-controls"><strong>{reps} reps · {Math.floor(reps / perSet)} / {sets} sets</strong><span>{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2,"0")}</span>{active && <button className="btn-ghost" onClick={phase === "running" ? pause : start}>{phase === "running" ? "Pause" : "Resume"}</button>}{active && <button className="btn-primary" onClick={() => { setCameraFullscreen(false); if (document.fullscreenElement) void document.exitFullscreen(); void finish(); }}>Finish workout</button>}</div>}
           <button type="button" className="camera-fullscreen-toggle" aria-pressed={cameraFullscreen} onClick={() => void toggleCameraFullscreen()}>
             {cameraFullscreen ? "Exit full screen" : "Full screen camera"}

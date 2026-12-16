@@ -1,4 +1,4 @@
-import { cloudAudio } from "./cloudAudio";
+import { attachOutput, cloudAudio } from "./cloudAudio";
 import { useEffect, useRef, useState } from "react";
 import type { Coach } from "./coach";
 
@@ -21,7 +21,9 @@ export function useCommands(coach: Coach, ended: boolean, command: (text:string)
   const Engine = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
   const latest = useRef(command);
   latest.current = command;
-  const [cloud,setCloud] = useState(false);
+  const [cloud,setCloud] = useState(true);
+  const [ready,setReady] = useState(false);
+  useEffect(()=>attachOutput(coach),[coach]);
   const [mic,setMic] = useState(false);
   const [notice,setNotice] = useState("");
   useEffect(() => {
@@ -30,15 +32,21 @@ export function useCommands(coach: Coach, ended: boolean, command: (text:string)
       const hide = () => { if (document.hidden) setMic(false); };
       document.addEventListener("visibilitychange",hide);
       let stop: () => void;
+      function fallback() {
+        setReady(false);
+        if (Engine) {
+          setCloud(false);
+          setNotice("Using browser recognition.");
+        } else {
+          setNotice("Mic unavailable. Check access and connection.");
+          setMic(false);
+        }
+      }
       try {
-        stop = cloudAudio(coach,text => latest.current(text),()=>{
-        setNotice("Streaming unavailable. Check microphone access and server configuration or select browser voice.");
-        setMic(false);
-        });
+        stop = cloudAudio(coach,text => latest.current(text),fallback,()=>setReady(true));
       } catch {
         document.removeEventListener("visibilitychange",hide);
-        setNotice("Streaming audio is unavailable on this device.");
-        setMic(false);
+        fallback();
         return;
       }
       return () => {
@@ -49,6 +57,7 @@ export function useCommands(coach: Coach, ended: boolean, command: (text:string)
     if (!Engine) return;
     let closed = false, retries = 0, timer = 0;
     const recognition = new Engine();
+    setReady(true);
     recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = "en-US";
@@ -91,5 +100,10 @@ export function useCommands(coach: Coach, ended: boolean, command: (text:string)
       coach.hearing(false);
     };
   }, [Engine,coach,mic,ended,cloud]);
-  return {mic, cloud, setCloud, available: cloud || Boolean(Engine), notice, toggle() { setNotice(""); setMic(!mic); }};
+  return {mic, ready, notice, toggle() {
+    setNotice("");
+    setReady(false);
+    setCloud(true);
+    setMic(!mic);
+  }};
 }

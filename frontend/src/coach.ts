@@ -1,7 +1,7 @@
 import type { Exercise } from "./services/api";
 
-type Cue = { kind: "rep" | "set" | "form" | "answer" | "safety", text: string, at: number };
-const priority = { rep: 1, set: 2, form: 3, answer: 4, safety: 5 };
+type Cue = { kind: "tip" | "rep" | "set" | "form" | "answer" | "safety", text: string, at: number };
+const priority = { tip: 0, rep: 1, set: 2, form: 3, answer: 4, safety: 5 };
 
 export class Coach {
   private pending = new Map<Cue["kind"], Cue>();
@@ -26,8 +26,55 @@ export class Coach {
       normalize(raw) !== "" && normalize(raw) === this.recentOutput;
   }
   cooldown = 7000;
-  enabled = true;
-  preferCloud = false;
+  private proactive = true;
+  private nextTip = 0;
+  private tipRequest?: AbortController;
+  get enabled() { return this.proactive; }
+  set enabled(on: boolean) {
+    this.proactive = on;
+    if (on) return;
+    this.stopTip();
+    for (const kind of ["rep","set","form"] as const) this.pending.delete(kind);
+    if (this.current && !["answer","safety"].includes(this.current.kind)) this.cancel();
+  }
+  private stopTip() {
+    this.tipRequest?.abort();
+    this.tipRequest = undefined;
+    this.pending.delete("tip");
+    if (this.current?.kind === "tip") this.cancel();
+  }
+  async coachRep(base:string,exercise:Exercise,reps:number,sets:number,perSet:number,seconds:number) {
+    this.stopTip();
+    const now = performance.now();
+    const issue = this.recentIssues[this.recentIssues.length-1] || "";
+    const rep = reps % perSet;
+    if (!this.enabled || this.listening || now < this.nextTip || reps >= sets*perSet ||
+        (!issue && rep !== 1 && rep !== 0 && rep !== Math.ceil(perSet/2))) return;
+    this.nextTip = now + 20000;
+    const controller = this.tipRequest = new AbortController();
+    const timer = setTimeout(()=>controller.abort(),1800);
+    try {
+      const response = await fetch(base+"/api/voice/turn", {
+        method:"POST",credentials:"include",signal:controller.signal,
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({exercise,proactive:true,
+          text:issue ? "Give one short tip for the last rep's form issue." :
+            "Give one short pacing or technique cue for the next rep, or encourage a break between sets.",
+          context:{phase:"running",reps,target_sets:sets,reps_per_set:perSet,
+            elapsed_seconds:seconds,form_issue:issue}})
+      });
+      if (!response.ok) return;
+      const tool = await response.json();
+      if (controller.signal.aborted || this.listening || !this.enabled ||
+          !["explain","encourage"].includes(tool.name) || typeof tool.reply !== "string") return;
+      const tip = tool.reply.trim();
+      if (tip && tip.length <= 160 && !/\d/.test(tip)) this.say("tip",tip,now);
+    } catch { /* Local counts and corrections continue if Groq is unavailable. */ }
+    finally {
+      clearTimeout(timer);
+      if (this.tipRequest === controller) this.tipRequest = undefined;
+    }
+  }
   private responseAt?: number;
   receivedSpeech(at = performance.now()) {
     this.responseAt = at;
@@ -49,6 +96,7 @@ export class Coach {
     if (this.current?.kind === "answer") this.cancel();
   }
   clear() {
+    this.stopTip();
     this.interrupt?.();
     this.pending.clear();
     this.cancel();
@@ -59,13 +107,16 @@ export class Coach {
   hearing(value: boolean) {
     this.listening = value;
     if (value) {
+      this.stopTip();
       this.interrupt?.();
       this.pending.clear();
       this.cancel();
     } else this.play();
   }
   say(kind: Cue["kind"], text: string, at = performance.now()) {
-    if (!this.enabled || (!window.speechSynthesis && !(kind === "answer" && this.stream)) || (this.listening && kind !== "safety")) return;
+    if (kind === "answer" || kind === "safety") this.stopTip();
+    else if (!this.enabled) return;
+    if ((!window.speechSynthesis && !this.stream) || (this.listening && kind !== "safety")) return;
     if (kind === "safety") this.pending.clear();
     if (kind === "set") this.pending.delete("rep");
     if (this.current && priority[kind] > priority[this.current.kind]) this.cancel();
@@ -77,7 +128,7 @@ export class Coach {
     for (const cue of [...this.pending.values()].sort((a,b) => priority[b.kind]-priority[a.kind])) {
       this.pending.delete(cue.kind);
       const age = performance.now()-cue.at;
-      if (age > (cue.kind === "rep" ? 750 : cue.kind === "form" ? 1400 : 5000)) continue;
+      if (age > (cue.kind === "tip" ? 2700 : cue.kind === "rep" ? 750 : cue.kind === "form" ? 1400 : 5000)) continue;
       this.current = cue;
       const start = () => {
         if (this.current !== cue) return;
@@ -105,7 +156,7 @@ export class Coach {
         speech.onend = speech.onerror = end;
         window.speechSynthesis.speak(speech);
       };
-      if (cue.kind === "answer" && this.stream && (this.preferCloud || !deviceVoice)) this.stopStream = this.stream(cue.text,start,end,local);
+      if (this.stream && !deviceVoice && (cue.kind !== "rep" || !window.speechSynthesis)) this.stopStream = this.stream(cue.text,start,end,local);
       else local();
       break;
     }
@@ -113,6 +164,7 @@ export class Coach {
   observe(issue: string | null, now = performance.now()) {
     const text = issue ?? "Step back until your working joints are visible.";
     if (text !== this.candidate || now-this.observed > 1000) {
+      if (text) this.stopTip();
       this.pending.delete("form");
       if (this.current?.kind === "form") this.cancel();
       this.candidate = text;

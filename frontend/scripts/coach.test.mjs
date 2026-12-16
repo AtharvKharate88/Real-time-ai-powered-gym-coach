@@ -86,3 +86,44 @@ test("spoken count questions skip the model and cloud synthesis on devices with 
     assert.equal(played.at(-1).voice.lang,"en-IN");
   } finally { delete window.speechSynthesis.getVoices; }
 });
+
+test("AI Coach off cancels proactive speech but allows mic answers",()=>{
+  const c=new Coach();
+  c.say("rep","One");
+  c.enabled=false;
+  assert.ok(played.at(-1).cancelled);
+  const before=played.length;
+  for(const kind of ["form","rep","set","tip"]) c.say(kind,"silent");
+  assert.equal(played.length,before);
+  c.say("answer","One rep.");
+  assert.equal(played.at(-1).text,"One rep.");
+  c.enabled=true;
+  c.stopConversation();
+  c.say("rep","Two");
+  assert.equal(played.at(-1).text,"Two");
+});
+
+test("Groq tips use rep context, respect cooldown and discard late replies",async()=>{
+  const c=new Coach();
+  let calls=0;
+  globalThis.fetch=async(url,options)=>{
+    calls++;
+    const body=JSON.parse(options.body);
+    assert.ok(body.proactive);
+    return Response.json({name:"explain",reply:"Use a steady pace."});
+  };
+  c.enabled=false;
+  await c.coachRep("","Squats",1,3,10,3);
+  assert.equal(calls,0);
+  c.enabled=true;
+  await c.coachRep("","Squats",1,3,10,3);
+  assert.equal(played.at(-1).text,"Use a steady pace.");
+  await c.coachRep("","Squats",5,3,10,9);
+  assert.equal(calls,1);
+  now+=21000;
+  const before=played.length;
+  const request=c.coachRep("","Squats",10,3,10,24);
+  c.enabled=false;
+  await request;
+  assert.equal(played.length,before);
+});

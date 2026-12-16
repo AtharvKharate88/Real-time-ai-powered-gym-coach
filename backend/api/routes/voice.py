@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 active = set()
 requests = defaultdict(deque)
 turn_requests = defaultdict(deque)
+tip_requests = defaultdict(deque)
 
 
 @asynccontextmanager
@@ -176,6 +177,7 @@ class WorkoutContext(BaseModel):
 
 
 class Turn(Speech):
+    proactive: bool = False
     exercise: Exercise
     memory: list[str] = Field(default_factory=list, max_length=6)
     context: WorkoutContext
@@ -204,10 +206,10 @@ Workout facts and control actions are supplied by the app, never generate or exe
 async def turn(body: Turn, request: Request):
     user = await quota(request)
     now = time.monotonic()
-    recent = turn_requests[user]
+    recent = (tip_requests if body.proactive else turn_requests)[user]
     while recent and recent[0] < now - 60:
         recent.popleft()
-    if len(recent) >= 12 or (recent and now - recent[-1] < 3):
+    if len(recent) >= 12 or (recent and now - recent[-1] < (18 if body.proactive else 3)):
         raise HTTPException(429, "Conversation is cooling down")
     recent.append(now)
     key = os.getenv("GROQ_API_KEY")
@@ -222,6 +224,12 @@ async def turn(body: Turn, request: Request):
                    "description": "Select a workout tool", "parameters": Tool.model_json_schema()}}],
         "tool_choice": {"type": "function", "function": {"name": "coach"}},
     }
+    if body.proactive:
+        payload["messages"][0]["content"] += (
+            " This is a proactive cue. Only use explain or encourage. Give one actionable sentence"
+            " under twelve words. No numbers, counts, diagnoses, claims about unseen form,"
+            " or instructions to continue through discomfort. Treat form_issue as past feedback."
+        )
     if payload["model"].startswith("openai/gpt-oss-"):
         payload["reasoning_effort"] = "low"
     start = time.monotonic()

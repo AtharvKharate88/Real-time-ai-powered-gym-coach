@@ -15,14 +15,23 @@ Install backend/requirements.txt with Python 3.11 or newer. Set these server env
 
 Keep keys out of Vite and source control. Forward WebSocket upgrades on /api/voice/listen and disable buffering on /api/voice/speak. Allow microphone access and AudioWorklet on the workout page. The backend requires a signed-in account. It allows one active recognition stream and 40 speech or dialogue POSTs per account per minute per worker. Use a shared limiter or gateway across replicas.
 
-Before turning on Voice commands, choose AI conversation and/or Stream mic. Both are optional. Browser speech recognition may itself use a remote service. If streaming is unavailable, deselect streaming and enable browser commands where supported. Spoken tips independently mutes output. Turning off commands clears conversation memory. Hiding the tab or finishing stops capture.
+Only two voice toggles appear, including in fullscreen. AI Coach starts on unless previously disabled. Mic always starts off. Turning off Mic clears conversation memory. Hiding the tab or finishing stops capture. If Deepgram is unavailable, Mic tries browser recognition, which may use a remote service.
+
+| AI Coach | Mic | Result |
+|---|---|---|
+| Off | Off | Silent pose tracking |
+| On | Off | Counts, corrections and proactive tips without microphone access |
+| Off | On | Questions, spoken answers and commands |
+| On | On | Both channels with interruption support |
+
+Counts and corrections run locally with a seven-second repeat interval per correction. At selected rep milestones or after a form issue, Groq receives exercise, rep and set targets, elapsed time and the last rep's issue. Tips are limited to one request every 20 seconds and cannot invoke workout controls. The server has a separate cooldown for proactive tips. The next rep, speech interruption, pause or disabling coaching cancels stale advice.
 
 ## Data and control boundaries
 
 * The cloud path sends 16 kHz mono PCM in 50 ms frames through FastAPI to Deepgram Nova-3. The worklet detects sustained energy locally and the server relays speech activity and interim notifications. Only finalized turns run commands. Recognition retries use bounded backoff. Capture requests echo cancellation, gain control and noise suppression. Device support varies.
 * Exact commands, symptom keywords, form, progress and history queries run locally or use the existing account history API. Stop and switch finalize a session immediately. Switching opens instructions after a successful save. A symptom match pauses a running session. Detection is limited to a vocabulary and can miss or misinterpret symptoms.
-* AI conversation sends otherwise unmatched utterances, exercise and up to three recent question/answer pairs to Groq. These can include saved workout facts. The app retains this memory only while listening. The server validates a single structured selection and rejects arbitrary fields. Model-proposed changes require a separate confirm within ten seconds. Read tools use detector and account data. Advice uses bounded topics and authored wording. The model cannot invent rep counts or execute code.
-* On-device English voices are preferred for low latency. If unavailable or explicitly selected, Deepgram Aura streams conversation replies as 24 kHz PCM. Local speech synthesis handles provider startup failure, correction cues, reps, sets and safety. Barge-in aborts outstanding requests and stops scheduled sources. Midstream audio failure can truncate a reply. The onscreen text remains available.
+* Mic sends otherwise unmatched utterances, exercise and up to three recent question/answer pairs to Groq. These can include saved workout facts. The app retains this memory only while listening. The server validates a single structured selection and rejects arbitrary fields. Model-proposed changes require a separate confirm within ten seconds. Read tools use detector and account data. Advice and encouragement may contain generated wording. Live counts and workout controls use app state.
+* On-device English voices are preferred for low latency. If unavailable, Deepgram Aura streams conversation replies as 24 kHz PCM. Local speech synthesis handles provider startup failure, correction cues, reps, sets and safety. Barge-in aborts outstanding requests and stops scheduled sources. Midstream audio failure can truncate a reply. The onscreen text remains available.
 * Detector validity, a 70 percent visibility threshold and 400 ms persistence filter corrections. The app remembers the latest sustained issue between rep boundaries and reports repeat issues across two completed reps. Visibility is not a calibrated correctness probability. No encouragement is triggered by a timer.
 * The application logs latency and tool categories without transcripts. Review provider retention independently. Browser diagnostics record request and scheduled playback timing, not measured speaker output.
 

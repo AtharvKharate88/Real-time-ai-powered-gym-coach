@@ -32,10 +32,45 @@ window.fetch=async (url,options)=>{
  }
  throw Error('Unexpected API route '+path);
 };
+// Exercise the real mic hook with fake Chrome devices and a loopback transcript.
+let socket;
+window.WebSocket=class {
+ static OPEN=1;
+ readyState=1;
+ bufferedAmount=0;
+ constructor(){socket=this;setTimeout(()=>this.receive({type:'ready'}),20)}
+ receive(msg){this.onmessage({data:JSON.stringify(msg)})}
+ send(){}
+ close(){this.readyState=3;this.onclose()}
+};
+async function voiceModes(fullscreen){
+ const control=name=>document.querySelector('button[aria-label="'+name+'"]');
+ const on=name=>control(name)?.getAttribute('aria-pressed')==='true';
+ for(const [coach,mic] of [[true,false],[false,false],[false,true],[true,true],[true,false]]){
+   for(const [name,value] of [['AI Coach',coach],['Mic',mic]]){
+     if(on(name)!==value)control(name).click();
+     await wait(()=>on(name)===value);
+   }
+   if(document.querySelectorAll('.coach-switches button').length!==2 ||
+      Boolean(control('Mic').closest('.fullscreen-coach'))!==fullscreen)throw Error('Bad voice UI');
+   if(mic){
+     await wait(()=>control('Mic').innerText.toLowerCase().includes('on'));
+     socket.receive({type:'final',text:'How many have I done so far?'});
+     await wait(()=>document.body.innerText.includes('0 of 30 reps'));
+   }else if(socket)await wait(()=>socket.readyState===3);
+ }
+}
 async function workout(name){
  (await wait(()=>document.querySelector('.showcase-action button:not(:disabled)'))).click();
  (await wait(()=>[...document.querySelectorAll('article')].find(a=>a.querySelector('h2')?.textContent===name))).querySelector('button').click();
- await click('Set up camera'); await click('Continue');
+ await click('Set up camera'); await click('Set workout targets');
+ if(name==='Squats'){
+   await voiceModes(false);
+   await click('Full screen camera');
+   await wait(()=>button('Exit full screen'));
+   await voiceModes(true);
+   await click('Exit full screen');
+ }
  await click('Start workout');
  await wait(()=>document.querySelector('.local-squat-preview canvas')?.width===640 && document.body.innerText.includes('Step back'));
  await click('Pause');await click('Resume');await click('Finish workout');
@@ -79,15 +114,20 @@ window.addEventListener('load',async()=>{
    const progress={exercise:'Squats',reps:2,target_sets:3,reps_per_set:10,good_frames:30,warning_frames:5,incorrect_frames:1,elapsed_seconds:18,revision:4,finished:false};
    localStorage.setItem('gym-workout:7:'+id,JSON.stringify({id,progress}));
    (await wait(()=>document.querySelector('.showcase-action button:not(:disabled)'))).click();await click('View instructions');
-   await click('Set up camera');await click('Continue');await click('Recover workout');offline=true;await click('Finish workout');
-   await wait(()=>document.body.innerText.includes('save has not been confirmed'));
-   if(!JSON.parse(localStorage.getItem('gym-workout:7:'+id)).progress.finished)throw Error('Missing offline final');
+   await click('Set up camera');await click('Set workout targets');
+   // Only finalized results can be retried from the current recovery banner.
+   progress.finished=true;
+   localStorage.setItem('gym-workout:7:'+id,JSON.stringify({id,progress}));
    sessionStorage.setItem('step','6');location.reload();
  }else if(!location.search && step===6){
    (await wait(()=>document.querySelector('.showcase-action button:not(:disabled)'))).click();await click('View instructions');
-   await click('Set up camera');await click('Continue');await click('Retry save');await click('Retry save');
-   await wait(()=>document.body.innerText.includes('Workout saved to history'));
-   if(localStorage.getItem('gym-workout:7:'+sessionStorage.getItem('testWorkout'))||writes.at(-1).reps!==2)throw Error('Recovery failed');
+   await click('Set up camera');await click('Set workout targets');
+   offline=true;await click('Retry saving result');
+   await wait(()=>document.body.innerText.includes('Saving is still unavailable'));
+   if(!localStorage.getItem('gym-workout:7:'+sessionStorage.getItem('testWorkout')))throw Error('Missing offline final');
+   offline=false;await click('Retry saving result');
+   await wait(()=>!localStorage.getItem('gym-workout:7:'+sessionStorage.getItem('testWorkout')));
+   if(writes.at(-1).reps!==2)throw Error('Recovery failed');
    location.search='?benchmark';
  }else{await send('/result',await benchmark())}
  }catch(e){await send('/result',{error:String(e)})}
@@ -115,7 +155,7 @@ if __name__=="__main__":
             f"http://127.0.0.1:{server.server_port}/"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
         try:
             outcome=results.get(timeout=240)
-            print(outcome)
+            print(ascii(outcome))
             assert "error" not in outcome
         finally:
             p.terminate();p.wait(timeout=15);server.shutdown()

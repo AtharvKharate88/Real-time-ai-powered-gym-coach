@@ -43,6 +43,7 @@ class VoiceTests(unittest.TestCase):
         self.enterContext(patch.object(voice, "current_user", return_value=SimpleNamespace(id=4)))
         voice.requests.clear()
         voice.turn_requests.clear()
+        voice.tip_requests.clear()
         self.tool = {"name":"pause_workout"}
         self.context = dict(phase="running", reps=7, target_sets=3,
                             reps_per_set=10, elapsed_seconds=90, form_issue="Keep your chest up.")
@@ -91,6 +92,14 @@ class VoiceTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/voice/turn", json=body).status_code, 200)
         self.assertEqual(self.client.post("/api/voice/turn", json=body).status_code, 429)
         self.assertEqual(self.calls, 1)
+
+    def test_tip_does_not_block_mic_question(self):
+        self.tool = {"name":"explain","reply":"Keep a steady pace."}
+        body = dict(text="Pacing tip",exercise="Squats",context=self.context)
+        tip = dict(body,proactive=True)
+        self.assertEqual(self.client.post("/api/voice/turn",json=tip).status_code,200)
+        self.assertEqual(self.client.post("/api/voice/turn",json=tip).status_code,429)
+        self.assertEqual(self.client.post("/api/voice/turn",json=body).status_code,200)
 
     def test_origin_and_missing_key(self):
         self.assertEqual(self.client.post("/api/voice/speak",headers={"origin":"https://invalid.example"},

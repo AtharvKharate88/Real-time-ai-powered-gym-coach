@@ -1,7 +1,8 @@
 import type { Coach } from "./coach";
 import { apiBaseUrl } from "./services/api";
 
-export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()=>void) {
+export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()=>void, connected = () => {}) {
+  const previous = coach.stream;
   const context = new AudioContext({sampleRate:16000});
   let lastVoice = 0;
   let stream: MediaStream | undefined;
@@ -22,6 +23,7 @@ export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()
       const data = JSON.parse(event.data);
       if (data.type === "ready") {
         ready = true;
+        connected();
         clearTimeout(timer);
         timer = window.setTimeout(() => { attempts = 0; }, 15000);
       } else if (data.type === "final") {
@@ -62,7 +64,7 @@ export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()
       else socket.send(data.pcm);
     };
     context.createMediaStreamSource(stream).connect(capture).connect(context.destination);
-    coach.stream = (text,start,end,fallback) => playStream(context,text,start,end,fallback);
+    coach.stream ??= (text,start,end,fallback) => playStream(context,text,start,end,fallback);
     connect();
   }
   void start().catch(() => { if (!closed) failed(); });
@@ -72,10 +74,31 @@ export function cloudAudio(coach: Coach, command: (text:string)=>void, failed:()
     clearTimeout(watchdog);
     socket?.close();
     stream?.getTracks().forEach(t=>t.stop());
-    coach.stream = undefined;
+    coach.stream = previous;
     coach.stopConversation();
     coach.hearing(false);
     void context.close();
+  };
+}
+
+// A playback-only context keeps spoken coaching independent of microphone access.
+export function attachOutput(coach:Coach) {
+  let context:AudioContext | undefined;
+  coach.stream = (text,start,end,fallback) => {
+    try {
+      context ??= new AudioContext();
+      if (context.state !== "running") {
+        void context.resume().catch(()=>{});
+        queueMicrotask(fallback);
+        return ()=>{};
+      }
+      return playStream(context,text,start,end,fallback);
+    } catch { queueMicrotask(fallback); return ()=>{}; }
+  };
+  return () => {
+    coach.clear();
+    coach.stream = undefined;
+    void context?.close();
   };
 }
 

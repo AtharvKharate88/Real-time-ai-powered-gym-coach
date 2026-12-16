@@ -1379,3 +1379,22 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 @media(max-width:850px){.trainer-layout {grid-template-columns:1fr;}.trainer-stage {height:460px;}.trainer-controls button {min-height:48px;}.trainer-layout aside {padding-bottom:24px;}}
 
 .trainer-cycle-label { color: #b6ff3b; font-size: 12px; font-weight: 600; }
+
+.coach-switches { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.coach-switches button {
+  display:inline-flex; align-items:center; justify-content:center; gap:8px; white-space:nowrap;
+  min-height:46px; padding:10px 14px; border:1px solid #48525c; border-radius:14px;
+  color:#edf2f6; background:#151c24; font:inherit; font-weight:650; font-size:14px; cursor:pointer;
+}
+.coach-switches button[aria-pressed=true] { border-color:#b6ff3b; color:#142100; background:#b6ff3b; }
+.coach-switches svg { width:19px; height:19px; stroke:currentColor; stroke-linecap:round; stroke-width:2; fill:none; }
+.coach-switches small { font:inherit; font-size:11px; text-transform:uppercase; opacity:.8; }
+.coach-switches button:focus-visible { outline:3px solid white; outline-offset:3px; }
+.coach-switches button:hover { filter:brightness(1.1); }
+.fullscreen-coach { position:absolute; z-index:5; left:12px; top:max(12px,env(safe-area-inset-top)); max-width:calc(100% - 155px); }
+.fullscreen-coach [role=status] { display:block; padding:6px 10px; border-radius:10px; color:white; background:#080e15dc; max-width:420px; margin-top:6px; font-size:13px; }
+@media(max-width:640px) {
+  .workout-controls .coach-switches { width:100%; }
+  .coach-switches button { padding:9px; gap:5px; font-size:13px; }
+  .fullscreen-coach { top:calc(max(10px,env(safe-area-inset-top)) + 52px); max-width:calc(100% - 24px); }
+}
